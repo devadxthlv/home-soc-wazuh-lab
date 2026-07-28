@@ -29,3 +29,4 @@ Fix: `sudo lvextend -l +100%FREE /dev/ubuntu-vg/ubuntu-lv` followed by `resize2f
 grow the filesystem online — no reboot needed.
 Lesson: check `vgs`/`lvs` right after first boot to confirm the LV actually claims the 
 full disk.
+<img width="1470" height="956" alt="image" src="https://github.com/user-attachments/assets/148ee1eb-35e6-41e6-8bf6-58854af39f19" />
