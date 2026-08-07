@@ -1,0 +1,61 @@
+## detection-rules/auditd/audit.rules
+##
+## Closes (at the SENSOR level only) the sudo/SUID enumeration gap
+## documented in detection-rules/README.md and in the corrected header of
+## attack-simulation/sudo-enum.sh. auditd sees command EXECUTION; it does
+## not and cannot replace a Wazuh alert on its own — see
+## detection-rules/wazuh/local_rules.xml (rules 100050/100051) for the
+## Wazuh side, which is authored but NOT yet firing (manager is offline;
+## wired up in Phase 2).
+##
+## Load for THIS SESSION only (cleared on reboot / auditd restart):
+##   sudo auditctl -R detection-rules/auditd/audit.rules
+##
+## To persist across reboots (not done by this repo automatically):
+##   sudo cp detection-rules/auditd/audit.rules /etc/audit/rules.d/50-sudo-suid-enum.rules
+##   sudo augenrules --load
+##
+## Inspect what fired:
+##   sudo ausearch -i -k t1548_003_sudo_exec
+##   sudo ausearch -i -k t1069_find_suid_sgid_enum
+##   sudo ausearch -i -k t1069_sensitive_path_read
+
+## -----------------------------------------------------------------------
+## T1548.003 - Abuse Elevation Control Mechanism: Sudo and Sudo Caching
+## -----------------------------------------------------------------------
+## Watches execution of the sudo binary itself. "-p x" fires on the
+## execute-permission check that happens at execve(); the kernel
+## automatically attaches a companion EXECVE record carrying the full
+## argv, so "sudo -l" is distinguishable from "sudo <command>" in the log.
+## This overlaps with the PAM-based Wazuh rules 100030/100031 (which key
+## off sudo's own "session opened" PAM line in auth.log) but captures the
+## raw command even if PAM session logging were ever disabled/misconfigured.
+-w /usr/bin/sudo -p x -k t1548_003_sudo_exec
+
+## -----------------------------------------------------------------------
+## T1069 - Permission Groups Discovery (SUID/SGID binary enumeration)
+## -----------------------------------------------------------------------
+## Watches execution of /usr/bin/find. Combined with its EXECVE argv
+## record, this shows the exact arguments passed - e.g. "-perm -4000" or
+## "-perm -2000" for SUID/SGID search - distinguishing recon-style find
+## invocations from routine ones (`find . -name foo.txt`, locate-style
+## usage, etc.).
+##
+## WE DETECT THE ENUMERATION COMMAND, NOT THE FILESYSTEM READS. The
+## thousands of stat()/openat() calls `find` makes while walking "/" are
+## NOT separately audited here - that would mean an audit event for every
+## file on the box, for zero extra signal, since the command's own argv
+## already tells us what was being searched for.
+-w /usr/bin/find -p x -k t1069_find_suid_sgid_enum
+
+## -----------------------------------------------------------------------
+## T1069 - direct access to sensitive credential/config paths
+## -----------------------------------------------------------------------
+## In case an attacker reads these directly instead of going through
+## `find` (e.g. `cat /etc/sudoers`, `grep root /etc/shadow`). "-p r" fires
+## on the read-permission check at open(); again this is a command/access
+## trigger, not a full content-diff - use Wazuh FIM (syscheck) separately
+## if you also want to know when these files are MODIFIED.
+-w /etc/shadow -p r -k t1069_sensitive_path_read
+-w /etc/sudoers -p r -k t1069_sensitive_path_read
+-w /etc/sudoers.d -p r -k t1069_sensitive_path_read
