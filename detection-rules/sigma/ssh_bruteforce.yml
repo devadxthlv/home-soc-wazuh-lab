@@ -1,0 +1,33 @@
+title: SSH Tool-Speed Brute Force (Invalid User or Failed Password Burst)
+id: 8f2b1e0a-6c3d-4a3e-9b5f-1a2c3d4e5f60
+status: experimental
+description: |
+  Detects a high-rate burst of SSH authentication failures (either
+  non-existent usernames or valid usernames with wrong passwords) from a
+  single source within a short window - consistent with an automated
+  credential-stuffing/password-spray tool such as Hydra or Medusa running
+  a wordlist attack, rather than a human mistyping a password.
+references:
+  - attack-simulation/ssh-bruteforce.sh
+author: home-soc-wazuh-lab
+date: 2026-08-07
+logsource:
+  product: linux
+  service: sshd
+detection:
+  selection_invalid_user:
+    message|contains:
+      - 'Invalid user'
+      - 'illegal user'
+  selection_failed_password:
+    message|contains: 'Failed password'
+  timeframe: 1m
+  condition: (selection_invalid_user or selection_failed_password) | count(message) by src_ip > 15
+level: high
+tags:
+  - attack.credential-access
+  - attack.t1110.001
+falsepositives:
+  - A misconfigured automated client (backup job, monitoring probe) retrying
+    a stale credential in a tight loop
+  - Large NAT/proxy egress point where many real users share one source IP
