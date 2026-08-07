@@ -1,0 +1,75 @@
+# detection-rules/suricata/local.rules
+#
+# Closes (at the NIDS SENSOR level only) the network port-scan gap
+# documented in detection-rules/README.md: Wazuh's host logs only see the
+# sliver of attack-simulation/port-scan.sh that happens to probe SSH
+# (rule 100020, on top of base SID 5706). Everything else in a SYN sweep
+# across 65,535 ports is invisible to host application logs. Suricata
+# watches the actual network traffic instead, so it sees the scan
+# directly rather than a side effect of it.
+#
+# SID numbering follows Suricata convention: 0-999,999 is reserved for
+# Suricata's own/Emerging Threats signature sets, so local rules use
+# 1,000,000+.
+#
+# Load standalone against just this file for local validation. Uses -i lo
+# (loopback) as the capture interface and --set to add 127.0.0.0/8 to
+# HOME_NET, both purely so a loopback nmap scan on this single lab box can
+# be captured. -S loads ONLY this rule file (not the system's default
+# suricata.rules), keeping the test focused:
+#   sudo suricata -c /etc/suricata/suricata.yaml \
+#                  --set vars.address-groups.HOME_NET="[192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,127.0.0.0/8]" \
+#                  -S detection-rules/suricata/local.rules -i lo
+#
+# REAL TOPOLOGY NOTE: -i lo and the 127.0.0.0/8 HOME_NET addition above are
+# LOCAL-VALIDATION-ONLY choices, made purely so port-scan.sh (run against
+# 127.0.0.1 on this same machine) can be captured for validation. In a real
+# deployment, Suricata belongs on the MONITORED ENDPOINT watching its real
+# network interface, or on a network tap/SPAN port upstream of it - never
+# on the box doing the attacking, and never bound to loopback. Watching
+# `lo` here only proves the rule LOGIC below fires correctly against real
+# nmap traffic; it says nothing about capturing traffic on an actual
+# network segment.
+#
+# HONEST CAVEAT (applies to both rules below): these are volume/threshold
+# signatures. A throttled or "low and slow" scan (nmap --scan-delay,
+# -T0/-T1, or anything paced under ~20 packets/5s from one source) stays
+# under the threshold and will NOT trigger either rule. Closing that
+# further would need long-window host/stream tracking (Suricata
+# xbits/dataset) and trades false negatives for a real false-positive
+# risk against legitimate bursty traffic - out of scope for this lab.
+# attack-simulation/port-scan.sh runs nmap at -T4 (aggressive) across the
+# full port range, which is comfortably above these thresholds - these
+# rules validate against THAT script's actual behavior, not against an
+# arbitrary "any nmap scan" claim.
+
+# -----------------------------------------------------------------------
+# T1046 - Network Service Discovery
+# -----------------------------------------------------------------------
+# Fires when a single source sends 20+ bare TCP SYN packets within 5
+# seconds - characteristic of nmap's -sS SYN-scan and -sT/-sV phases
+# sweeping many ports quickly (port-scan.sh Phase 2). This is the PRIMARY
+# scan signature: it observes the scan traffic directly, unlike the
+# Wazuh/auth.log side (rule 100020) which only sees an SSH side effect.
+# "any any -> any any": this sensor is meant to sit ON the monitored
+# endpoint (see wazuh-integration.md), so it should catch a scan
+# regardless of whether the source happens to sit inside or outside
+# whatever HOME_NET is configured - not just traffic crossing a
+# perimeter. flow:stateless because a bare SYN never reaches
+# "established" state; matching packet-by-packet is intentional here.
+alert tcp any any -> any any (msg:"LAB SCAN Possible Nmap TCP SYN port scan (high rate SYN from one source)"; flow:stateless; flags:S; threshold:type both, track by_src, count 20, seconds 5; classtype:network-scan; sid:1000001; rev:1; metadata:mitre_technique_id T1046, mitre_technique_name Network_Service_Discovery, deployment Lab;)
+
+# -----------------------------------------------------------------------
+# T1046 - Network Service Discovery
+# -----------------------------------------------------------------------
+# Fires when a single address RECEIVES 20+ TCP RST packets within 5
+# seconds - the kernel's own automatic reply to a SYN aimed at a closed
+# port. A burst of RSTs delivered TO one address means that address just
+# probed a large number of closed ports in a hurry (port-scan.sh's -p-
+# full range scan will hit far more closed ports than open ones).
+# track by_dst is intentional and easy to get backwards: the
+# "destination" of an RST packet is the original SCANNER (whoever sent
+# the SYN that got rejected), not the scanned host - keying on it
+# correctly attributes the alert to whoever is doing the scanning, not
+# to the host being scanned.
+alert tcp any any -> any any (msg:"LAB SCAN Possible Nmap closed-port sweep (high rate RST replies to one source)"; flow:stateless; flags:R; threshold:type both, track by_dst, count 20, seconds 5; classtype:network-scan; sid:1000002; rev:1; metadata:mitre_technique_id T1046, mitre_technique_name Network_Service_Discovery, deployment Lab;)
