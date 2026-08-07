@@ -1,0 +1,235 @@
+<!--
+  Custom local rules for home-soc-wazuh-lab
+  Detects the four attack-simulation scripts (attack-simulation/*.sh).
+
+  Rule ID range: 100000-100100 (Wazuh reserves 100000+ for user-defined rules).
+
+  Design principle: where Wazuh's stock ruleset (verified against the exact
+  deployed version, wazuh/wazuh @ v4.14.6, ruleset/rules/) already alerts on
+  the base log line, these rules EXTEND that coverage via if_sid/if_matched_sid
+  and tuned frequency/timeframe windows instead of re-matching the raw log
+  line from scratch. Each rule's comment names the exact base SID and what
+  it adds on top (tighter tool-speed threshold, extra correlation, or a more
+  precise MITRE sub-technique tag).
+
+  Rule IDs and log lines referenced below (5xxx, 31xxx, 40xxx) were pulled
+  directly from https://github.com/wazuh/wazuh/tree/v4.14.6/ruleset/rules,
+  matching the manager version recorded in this repo's top-level README.
+  Do not assume these IDs are stable across other Wazuh versions.
+-->
+
+<!-- =========================================================================
+     attack-simulation/ssh-bruteforce.sh  (T1110.001 - Brute Force: Password Guessing)
+     Log source: /var/log/auth.log on the target, via sshd + PAM.
+
+     Base coverage already in the stock ruleset:
+       5710 (sshd: invalid user)          -> 5712 (freq 8 / 120s, same_source_ip)
+       5760 (sshd: Failed password/...)   -> 5763 (freq 8 / 120s, same_source_ip)
+       5503 (PAM: User login failed)      -> 5551 (freq 8 / 180s, same_source_ip)
+     Hydra's userlist (root, admin, user, ubuntu, splunk) mixes names that
+     don't exist locally (hits 5710/5712 - "invalid user") with names that
+     may exist (hits 5760/5763 and/or 5503/5551 - real account, wrong
+     password). Both paths are genuinely exercised by this script.
+========================================================================== -->
+<group name="ssh_bruteforce_sim,attack_simulation,">
+
+  <!-- Hydra runs -t 4 (4 parallel threads) against a 5-user x 5-password
+       list = up to 25 attempts in a few seconds. That is far faster than
+       the stock rule 5712's 8-events/120s window was tuned for (which is
+       aimed at catching slow/manual guessing too). Tightening the window
+       flags automated-tool cadence specifically and fires earlier. -->
+  <rule id="100010" level="9">
+    <if_matched_sid>5710</if_matched_sid>
+    <same_source_ip />
+    <frequency>15</frequency>
+    <timeframe>60</timeframe>
+    <description>SSH: high-rate invalid-user attempts (tool-speed username enumeration, e.g. Hydra/Medusa wordlist run)</description>
+    <mitre>
+      <id>T1110.001</id>
+    </mitre>
+    <group>authentication_failures,recon,</group>
+  </rule>
+
+  <!-- Same idea as 100010, but for the branch of the wordlist that hits a
+       real local account and fails on the password (sshd logs "Failed
+       password for <user>", base rule 5760). Stock escalation is 5763
+       (freq 8/120s); this is the tool-speed-tuned equivalent. -->
+  <rule id="100011" level="9">
+    <if_matched_sid>5760</if_matched_sid>
+    <same_source_ip />
+    <frequency>15</frequency>
+    <timeframe>60</timeframe>
+    <description>SSH: high-rate password-guessing attempts against a valid username (tool-speed brute force)</description>
+    <mitre>
+      <id>T1110.001</id>
+    </mitre>
+    <group>authentication_failures,</group>
+  </rule>
+
+  <!-- Composite escalation: a successful SSH login arriving shortly after
+       either tool-speed burst above is the strongest signal that Hydra
+       actually cracked a credential rather than just failing loudly.
+       Mirrors the stock cross-service pattern in rule 40112 (success
+       following failures) but is scoped to our two SSH-specific,
+       tool-speed detectors so it stays low-noise for this lab instead of
+       firing on any unrelated auth failure anywhere on the host. -->
+  <rule id="100012" level="13">
+    <if_group>authentication_success</if_group>
+    <if_matched_sid>100010,100011</if_matched_sid>
+    <same_source_ip />
+    <timeframe>300</timeframe>
+    <description>SSH: successful login immediately following a tool-speed brute-force burst - likely credential compromise</description>
+    <mitre>
+      <id>T1110.001</id>
+      <id>T1078</id>
+    </mitre>
+    <group>authentication_success,</group>
+  </rule>
+
+</group>
+
+
+<!-- =========================================================================
+     attack-simulation/port-scan.sh  (T1046 - Network Service Discovery)
+     Log source: /var/log/auth.log on the target - specifically the sshd
+     side-effect of nmap's -sV/-sC phases, NOT a general port-scan log.
+
+     Wazuh has no dedicated "nmap" decoder/rule in the stock ruleset. The
+     only genuinely observable host-log artifact from this script is: when
+     nmap's service/version scan (Phase 2, -sV) and default-script scan
+     (Phase 3, -sC) touch open port 22, they connect, grab the banner or
+     probe with NSE scripts, and disconnect WITHOUT completing the SSH
+     protocol handshake. OpenSSH logs this as "Did not receive
+     identification string from <ip>" - stock rule 5706.
+
+     IMPORTANT LIMITATION (documented in detection-rules/README.md):
+     This only catches the slice of the scan that touches SSH. The rest of
+     the sweep (Phase 1 ping discovery, and the -p- full TCP port scan
+     against every other port) leaves no comparable application-log line
+     on a bare host, and Wazuh's own network-scan rule (40601, keyed on
+     if_matched_group "connection_attempt") only fires from network
+     firewall/IDS device decoders (Cisco PIX/ASA, NetScreen, SonicWall,
+     etc.), which are not part of this lab's log pipeline. No rule is
+     written to fake that coverage - see README for the honest gap.
+========================================================================== -->
+<group name="nmap_scan_sim,attack_simulation,">
+
+  <!-- nmap's -sV/-sC phases retry against port 22 multiple times within a
+       scan (initial connect + NSE script probes), producing several
+       "Did not receive identification string" lines back-to-back from the
+       same source in a short window - distinct from the odd one-off
+       truncated connection a flaky client produces. -->
+  <rule id="100020" level="9">
+    <if_matched_sid>5706</if_matched_sid>
+    <same_source_ip />
+    <frequency>5</frequency>
+    <timeframe>60</timeframe>
+    <description>Repeated incomplete SSH handshakes from one source - signature of nmap -sV/-sC service or script scanning against port 22</description>
+    <mitre>
+      <id>T1046</id>
+    </mitre>
+    <group>recon,</group>
+  </rule>
+
+</group>
+
+
+<!-- =========================================================================
+     attack-simulation/sudo-enum.sh  (T1548.003 - Abuse Elevation Control:
+     Sudo and Sudo Caching / T1069 - Permission Groups Discovery)
+     Log source: /var/log/auth.log on the target, via PAM (sudo's own PAM
+     session hook), for Step 1 (sudo -l) only.
+
+     CORRECTION to the script's own header comment: it cites "Wazuh FIM
+     alerts... rules 5402/5403" for SUID binary access. Verified against
+     the official ruleset (wazuh/wazuh @ v4.14.6) - rule IDs 5402 and 5403
+     do not exist anywhere in the stock ruleset. That expectation is wrong
+     and is corrected here rather than carried into a fake rule.
+
+     Steps 2-5 of the script (find -perm -4000 / -2000, world-writable dirs,
+     id/groups) run as the invoking user with no privilege elevation and
+     touch neither PAM nor sudo - they are invisible to auth.log entirely.
+     Even a correctly-configured FIM/syscheck rule would only fire on a
+     file being ADDED or MODIFIED inside a monitored path, not on a
+     passive read during enumeration, so FIM would not catch this either.
+     Real coverage would need auditd execve auditing (watch execve of
+     `find`) or an EDR process-monitoring agent, neither of which is
+     configured in this lab. No rule is written for Steps 2-5 - see README.
+========================================================================== -->
+<group name="sudo_enum_sim,attack_simulation,">
+
+  <!-- `sudo -l` (Step 1) authenticates through PAM before it can list
+       privileges, producing "sudo: pam_unix(sudo:session): session opened
+       for user root by ...". Base SID 5501 fires on ANY PAM session open
+       (cron, su, login, sudo, ...); this rule narrows to sudo's own PAM
+       service tag so cron/login noise doesn't dilute it. Level kept low -
+       a single sudo -l is routine admin activity, not inherently
+       suspicious on its own. -->
+  <rule id="100030" level="5">
+    <if_sid>5501</if_sid>
+    <program_name>^sudo$</program_name>
+    <match>for user root</match>
+    <description>Sudo: privilege-elevation session opened (baseline - covers sudo -l and any sudo &lt;command&gt;)</description>
+    <mitre>
+      <id>T1548.003</id>
+    </mitre>
+    <group>privilege_escalation,</group>
+  </rule>
+
+  <!-- Repeated sudo elevations in a short window is the actual recon
+       signal (an attacker re-running `sudo -l` or probing several
+       commands quickly to map out privileges), not any single
+       invocation. No stock rule covers this: the only default PAM
+       frequency rule (5551) is keyed to *failed* logins via 5503, so it
+       never fires for a user who legitimately has sudo rights. Local
+       PAM session events don't reliably populate a source-ip field, so
+       same_source_ip is intentionally omitted here (unlike the SSH/web
+       rules above, which are correlating remote network connections). -->
+  <rule id="100031" level="9">
+    <if_matched_sid>100030</if_matched_sid>
+    <frequency>5</frequency>
+    <timeframe>120</timeframe>
+    <description>Repeated sudo privilege-elevation checks in a short window - possible privilege-escalation reconnaissance</description>
+    <mitre>
+      <id>T1548.003</id>
+      <id>T1069</id>
+    </mitre>
+    <group>privilege_escalation,recon,</group>
+  </rule>
+
+</group>
+
+
+<!-- =========================================================================
+     attack-simulation/web-path-enum.sh  (T1595.003 - Active Scanning:
+     Wordlist Scanning)
+     Log source: web server access log (apache2/nginx access.log).
+
+     Base coverage already in the stock ruleset:
+       31101 (Web server 400 error code) -> 31151 (freq 14 / 90s,
+       same_source_ip, tagged T1595.002 - Vulnerability Scanning)
+     Gobuster's -x php,html,txt,bak against a wordlist drives a steady
+     stream of 404s for every guessed path that doesn't exist.
+========================================================================== -->
+<group name="web_path_enum_sim,attack_simulation,">
+
+  <!-- Gobuster's default 20 concurrent threads (-t 20 in the script)
+       produce 400-range responses far faster than 31151's 14-per-90s
+       threshold was tuned for (which also has to tolerate slower manual
+       or lightly-threaded scanners). This tighter 30-per-30s window
+       flags gobuster/dirb-speed automation specifically, and carries the
+       more precise T1595.003 (Wordlist Scanning) sub-technique that
+       31151 doesn't tag (it uses the broader T1595.002). -->
+  <rule id="100040" level="10">
+    <if_matched_sid>31101</if_matched_sid>
+    <same_source_ip />
+    <frequency>30</frequency>
+    <timeframe>30</timeframe>
+    <description>Tool-speed web path/directory brute force (Gobuster/dirb-style wordlist scan)</description>
+    <mitre>
+      <id>T1595.003</id>
+    </mitre>
+    <group>web_scan,recon,</group>
+  </rule>
+
+</group>
