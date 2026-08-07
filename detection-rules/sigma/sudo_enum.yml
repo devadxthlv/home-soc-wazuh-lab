@@ -1,0 +1,33 @@
+title: Repeated Sudo Privilege-Elevation Checks (Possible Privesc Recon)
+id: 7a1e4c9d-2b6f-4e3a-9d8c-5f0b3a7e2c1d
+status: experimental
+description: |
+  Detects repeated sudo PAM sessions opened for root by the same user in a
+  short window - consistent with an attacker repeatedly running `sudo -l`
+  or probing several commands to map out sudo privileges after gaining
+  initial access, rather than a single routine administrative sudo use.
+  This rule only covers Step 1 of the simulated activity (sudo -l). SUID/
+  SGID/world-writable file discovery and `id`/`groups` enumeration run
+  unprivileged and produce no PAM/auth log telemetry at all - see
+  detection-rules/README.md for that coverage gap.
+references:
+  - attack-simulation/sudo-enum.sh
+author: home-soc-wazuh-lab
+date: 2026-08-07
+logsource:
+  product: linux
+  service: auth
+detection:
+  selection:
+    message|contains: 'pam_unix(sudo:session): session opened for user root'
+  timeframe: 2m
+  condition: selection | count(message) by user > 5
+level: medium
+tags:
+  - attack.privilege-escalation
+  - attack.discovery
+  - attack.t1548.003
+  - attack.t1069
+falsepositives:
+  - A sysadmin legitimately running several sudo commands back-to-back
+    during routine maintenance
