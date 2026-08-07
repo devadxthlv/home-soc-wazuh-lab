@@ -201,6 +201,76 @@
 
 
 <!-- =========================================================================
+     attack-simulation/sudo-enum.sh, auditd layer (T1548.003 / T1069)
+
+     Closes the gap the two rules above cannot: 100030/100031 only see
+     sudo's PAM session-open line, so they never fire for the SUID/SGID
+     `find` enumeration steps (Steps 2-3 of the script), which touch
+     neither PAM nor sudo. The detection-rules/auditd/audit.rules sensor
+     layer watches execve() of /usr/bin/sudo and /usr/bin/find directly,
+     independent of PAM, and was validated locally against real
+     audit.log output from a live run of sudo-enum.sh (see
+     detection-rules/README.md for the captured evidence).
+
+     These rules extend base SID 80700 ("Audit: Messages grouped",
+     decoded_as auditd - confirmed against wazuh/wazuh @ v4.14.6,
+     ruleset/rules/0365-auditd_rules.xml) by matching on the audit.key
+     field, which Wazuh's stock auditd decoder
+     (ruleset/decoders/0040-auditd_decoders.xml) populates straight from
+     auditd's own `key=` tag on the SYSCALL record - i.e. the same key
+     values defined in audit.rules (t1548_003_sudo_exec,
+     t1069_find_suid_sgid_enum, t1069_sensitive_path_read).
+
+     *** PHASE 2 - NOT YET FIRING ***
+     These rules cannot alert today. The Wazuh manager is offline, and
+     even once it's back up, the agent's ossec.conf needs a localfile
+     block telling it to forward auditd's own log in "audit" format:
+
+       <localfile>
+         <log_format>audit</log_format>
+         <location>/var/log/audit/audit.log</location>
+       </localfile>
+
+     Until that's added and the agent registered against a live manager,
+     what's validated here is the SENSOR only (auditd correctly captured
+     the commands - see README) - not the end-to-end Wazuh alert.
+========================================================================== -->
+<group name="sudo_enum_sim_auditd,attack_simulation,audit,">
+
+  <rule id="100050" level="5">
+    <if_sid>80700</if_sid>
+    <field name="audit.key">t1548_003_sudo_exec</field>
+    <description>Auditd: sudo executed (raw execve, independent of PAM session logging)</description>
+    <mitre>
+      <id>T1548.003</id>
+    </mitre>
+    <group>privilege_escalation,</group>
+  </rule>
+
+  <rule id="100051" level="7">
+    <if_sid>80700</if_sid>
+    <field name="audit.key">t1069_find_suid_sgid_enum</field>
+    <description>Auditd: find executed against the SUID/SGID-search watch (argv carries the actual -perm value, e.g. -4000/-2000)</description>
+    <mitre>
+      <id>T1069</id>
+    </mitre>
+    <group>recon,</group>
+  </rule>
+
+  <rule id="100052" level="8">
+    <if_sid>80700</if_sid>
+    <field name="audit.key">t1069_sensitive_path_read</field>
+    <description>Auditd: direct read of a sensitive credential/config path (/etc/shadow, /etc/sudoers, /etc/sudoers.d) - bypasses find entirely</description>
+    <mitre>
+      <id>T1069</id>
+    </mitre>
+    <group>recon,</group>
+  </rule>
+
+</group>
+
+
+<!-- =========================================================================
      attack-simulation/web-path-enum.sh  (T1595.003 - Active Scanning:
      Wordlist Scanning)
      Log source: web server access log (apache2/nginx access.log).
