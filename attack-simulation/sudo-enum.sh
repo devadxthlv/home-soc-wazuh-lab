@@ -5,8 +5,13 @@
 # Description      : Enumerates sudo privileges for the current user and
 #                    searches for SUID/SGID binaries. Simulates post-compromise
 #                    local privilege-escalation reconnaissance.
-# Expected log src : /var/log/auth.log (sudo invocations) + Wazuh FIM alerts
-#                    for SUID binary access → rules 5402 / 5403
+# Expected log src : /var/log/auth.log (sudo -l via PAM — see Wazuh rules
+#                    100030/100031 in detection-rules/wazuh/local_rules.xml).
+#                    SUID/SGID enumeration (`find -perm`) produces NO native
+#                    Wazuh or PAM telemetry by default — rules 5402/5403 do
+#                    not exist in the real v4.14.6 ruleset. Detecting the
+#                    enumeration itself requires auditd command auditing;
+#                    see detection-rules/auditd/audit.rules.
 # SAFETY           : Runs locally on the endpoint where $1 is the lab IP used
 #                    only for labelling purposes. No remote execution. Do NOT
 #                    run on systems you do not own.
