@@ -1,0 +1,32 @@
+title: Repeated Incomplete SSH Handshakes (nmap Service/Script Scan Side-Effect)
+id: 3c7d9e2b-4f1a-4d8e-8b6c-2e5f7a9b1c3d
+status: experimental
+description: |
+  Detects repeated "Did not receive identification string" events from the
+  same source in a short window. This is a side-effect of nmap's -sV
+  (version detection) and -sC (default NSE scripts) phases probing an open
+  SSH port and disconnecting before completing the protocol handshake.
+  This rule only covers the slice of a network scan that touches SSH - it
+  does NOT detect a full TCP port sweep against other ports/services, which
+  leaves no comparable log line on a bare host without firewall or NIDS
+  telemetry. See detection-rules/README.md for that coverage gap.
+references:
+  - attack-simulation/port-scan.sh
+author: home-soc-wazuh-lab
+date: 2026-08-07
+logsource:
+  product: linux
+  service: sshd
+detection:
+  selection:
+    message|contains: 'Did not receive identification string from'
+  timeframe: 1m
+  condition: selection | count(message) by src_ip > 5
+level: medium
+tags:
+  - attack.discovery
+  - attack.t1046
+falsepositives:
+  - Flaky network / load balancer health checks that open and close TCP
+    connections to port 22 without speaking SSH
+  - Legitimate vulnerability scanners (Nessus, OpenVAS) run against the host
