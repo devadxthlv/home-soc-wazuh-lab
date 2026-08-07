@@ -1,0 +1,27 @@
+title: Tool-Speed Web Path/Directory Brute Force (Gobuster-Style Wordlist Scan)
+id: 1d6f8a3c-9e2b-4c7d-8a1e-3b5c9d0f4e2a
+status: experimental
+description: |
+  Detects a high-rate burst of HTTP 4xx responses from a single source in a
+  short window - consistent with a directory/wordlist brute-forcer such as
+  Gobuster or dirb running with many concurrent threads, rather than a
+  human browsing or a slower/lightly-threaded scanner.
+references:
+  - attack-simulation/web-path-enum.sh
+author: home-soc-wazuh-lab
+date: 2026-08-07
+logsource:
+  category: webserver
+detection:
+  selection:
+    sc-status|re: '^4\d\d$'
+  timeframe: 30s
+  condition: selection | count(sc-status) by c-ip > 30
+level: high
+tags:
+  - attack.discovery
+  - attack.t1595.003
+falsepositives:
+  - A broken single-page app or crawler generating many rapid 404s against
+    a real site
+  - Legitimate authorized web vulnerability scanning
